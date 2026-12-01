@@ -101,8 +101,12 @@ function showScreen(msg) {
 }
 
 // ---------- finished run ----------
+// "fish (unidentified)", and with --unid-groups "fish (unidentified 2)" / "fish (unidentified, ungrouped)" (pipeline.UNID_RE)
+const UNID_RE = / \(unidentified(?: \d+|, ungrouped)?\)$/;
+const isUnid = (name) => UNID_RE.test(name);
 // a row that is both MaxN 0 and "(unidentified)" says nothing: not shown here, not in the CSV (server.export_csv)
-const hidden = (name, m) => m.maxn === 0 && name.endsWith(" (unidentified)");
+// (UNID_RE written out: tests/test_web_js.py lifts this one line)
+const hidden = (name, m) => m.maxn === 0 && / \(unidentified(?: \d+|, ungrouped)?\)$/.test(name);
 
 function order(run) {
   return Object.entries(run.metrics).filter(([n, m]) => !hidden(n, m)).sort(([a, x], [b, y]) =>
@@ -136,7 +140,7 @@ function drawStrip() {
     d += ` L${n} 1 Z`;
     const col = colour(run.origin[name]);
     svg.append(svgEl("rect", { x: 0, y: 0.98, width: n, height: 0.02, fill: "var(--rule)" }));
-    svg.append(svgEl("path", { d, fill: col, "fill-opacity": name.endsWith("(unidentified)") ? 0.35 : 0.8 }));
+    svg.append(svgEl("path", { d, fill: col, "fill-opacity": isUnid(name) ? 0.35 : 0.8 }));
     if (m.maxn_frame != null)
       svg.append(svgEl("rect", { x: m.maxn_frame, y: 0, width: 1, height: 1, fill: "var(--graphite)", "fill-opacity": 0.85 }));
     return el("div", { class: "lane", title: `${name}: MaxN ${m.maxn} at ${secs(m.maxn_time)}` },
@@ -152,6 +156,13 @@ function drawStrip() {
   $("strip").nextElementSibling?.classList?.contains("stale") && $("strip").nextElementSibling.remove();
   if (reviewed) strip.after(el("div", { class: "stale" },
     el("p", {}, `The video shows the automatic labels. Counts, lanes and the table include your ${reviewed} edit${reviewed > 1 ? "s" : ""}.`)));
+  // local SAM: not the API's model (server: effective() sam_note from provenance.json), above the count tables
+  $("samNote")?.remove();
+  if (run.sam_note) $("askedPanel").before(el("section", { class: "panel renames", id: "samNote", role: "note", "aria-label": "Local SAM" },
+    el("p", {}, run.sam_note)));
+  $("peaksNote")?.remove();
+  if (run.peaks) $("askedPanel").before(el("section", { class: "panel renames", id: "peaksNote", role: "note", "aria-label": "Peaks only" },
+    el("p", {}, peaksNote(run.peaks))));
   // the group renames in force, one line each above the count tables (server: effective() gives each rule's track count)
   $("renames")?.remove();
   if (rules.length) $("askedPanel").before(el("section", { class: "panel renames", id: "renames", "aria-label": "Group renames" },
@@ -258,10 +269,13 @@ function drawFound() {
     const fromMotion = Object.entries(run.tracks || {}).some(([t, v]) => v.source.startsWith("m") && labelOf(run, t) === name);
     if (fromMotion)
       extra.push(el("div", { class: "ladder" }, "Includes an animal no word found: it moved, Spark said it was alive, and SAM tracked a box drawn on it."));
-    if (name.endsWith("(unidentified)")) {
-      extra.push(el("div", { class: "ladder" }, "Spark could not name these with confidence; they wait in Needs a person."));
+    if (isUnid(name)) {
+      extra.push(el("div", { class: "ladder" }, name.endsWith(" (unidentified)")
+        ? "Spark could not name these with confidence; they wait in Needs a person."
+        : "Spark could not name these; it grouped them by how they look (not verified). Rename the row to name them, or give two rows the same name to join them."));
       const g = groupTotal(rows, name);
-      if (g) extra.push(el("div", { class: "climb" }, `All ${g.head} together: `, el("span", { class: "num" }, g.maxn),
+      // one "all together" line per animal, under the first of its unidentified rows
+      if (g && rows.find(([n]) => isUnid(n) && n.replace(UNID_RE, "") === g.head)[0] === name) extra.push(el("div", { class: "climb" }, `All ${g.head} together: `, el("span", { class: "num" }, g.maxn),
         ` in one frame (${g.parts.join(" + ")}) `,
         el("button", { class: "jump", onclick: () => seek(g.frame) }, `at ${secs(g.frame / state.fps)}`),
         g.low < g.maxn ? `; ${g.low} before the queue is checked` : ""));
@@ -288,6 +302,17 @@ function siteBlock(run) {
       ` (${(e.tried || []).map((t) => `${t.word} ${t.frames} frames`).join(", ") || "not tried"}${e.word || !(e.tried || []).length ? "" : ": tracked nothing"})`]))];
 }
 
+// --peaks run (docs/peaks.md): the one line above the count tables saying what part of the video was sent
+const peaksNote = (p) => {
+  const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  let t = `Peaks only (${p.preset}): ${Math.round(100 * p.sent_share)}% of the video was sent (${p.stretches.filter((x) => x.sent).length} stretch${p.stretches.filter((x) => x.sent).length === 1 ? "" : "es"}`
+    + (p.arrival ? " after the arrival run" : "") + "). MaxN is the highest count in those frames, a lower bound for the whole video; first arrival is the first sent frame with the animal.";
+  if (p.arrival) t += p.arrival.found ? ` First arrival: sent from landing until the first animal at ${mmss(p.arrival.first_s)} (exact).`
+    : p.arrival.stopped ? ` First arrival: the arrival run stopped at the cap after ${mmss(p.arrival.n_frames / 5)} with nothing counted (first arrival unknown).`
+    : ` First arrival: nothing counted in the first ${mmss(p.arrival.n_frames / 5)} after landing (first arrival is later).`;
+  return [t, ...(p.warnings || [])].join(" ");
+};
+
 // the labels behind a group total, minus rows hidden elsewhere (MaxN 0 and "(unidentified)"); the numbers are unchanged
 const groupParts = (run, m) => m.labels.filter((n) => !run.metrics[n] || !hidden(n, run.metrics[n]))
   .map((n) => `${run.metrics[n]?.curve?.[m.maxn_frame] || 0} ${n}`);
@@ -310,12 +335,13 @@ function groupBlock(run) {
 
 // "shrimp (unidentified)" and "caridean shrimp" are both shrimp: one track has one label, so per-frame counts add.
 function groupTotal(rows, name) {
-  const head = name.replace(/\s*\(unidentified\)$/, "");
-  const members = rows.filter(([n]) => n === name || n.split(" ").at(-1) === head);
+  const head = name.replace(UNID_RE, "");
+  const unidOf = (n) => (isUnid(n) && n.replace(UNID_RE, "") === head ? n.slice(head.length + 2, -1) : null);   // "unidentified 2"
+  const members = rows.filter(([n]) => unidOf(n) || n.split(" ").at(-1) === head);
   if (members.length < 2) return null;
   const sum = members[0][1].curve.map((_, i) => members.reduce((s, [, m]) => s + (m.curve[i] || 0), 0));
   const maxn = Math.max(...sum), frame = sum.indexOf(maxn);
-  const parts = members.map(([n, m]) => `${m.curve[frame] || 0} ${n === name ? "unidentified" : n.slice(0, -head.length).trim()}`);
+  const parts = members.map(([n, m]) => `${m.curve[frame] || 0} ${unidOf(n) || n.slice(0, -head.length).trim()}`);
   const conf = (m) => m.curve_confirmed || m.curve;
   const low = Math.max(...sum.map((_, i) => members.reduce((s, [, m]) => s + (conf(m)[i] || 0), 0)));
   return { head, maxn, frame, parts, low };
@@ -433,6 +459,189 @@ function zoom(src, cap) {
   $("lbImg").src = src; $("lbCap").textContent = cap; $("lightbox").showModal();
 }
 
+// ---------- name classifier (opt-in label set, docs/namer.md): Teach names, Train, Suggestions, Accept ----------
+const NAMER_HINT = "Suggestions usually start at about 100 labels a name; with 25 there are almost none (measured on public annotated photos, 5 draws). Lowering the strictness gives more suggestions and more to untick.";
+const nm = { grid: [], left: null, off: new Set(), crops: {}, msg: "", poll: null };
+const runUrl = (p) => `/api/runs/${encodeURIComponent(state.id)}/namer/${p}`;
+const fileUrl = (p) => `runs/${encodeURIComponent(state.id)}/${p}`;
+
+async function namerPost(p, body) {
+  try {
+    const r = await api(runUrl(p), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    if (r.metrics) { state.run = r; drawRun(false); }
+    return r;
+  } catch (e) { nm.msg = `Could not save: ${e.message}`; drawNamer(); return null; }
+}
+
+async function namerGrid() {
+  try {
+    const r = await api(runUrl("grid"));
+    nm.grid = r.tracks; nm.left = r.left; nm.msg = r.tracks.length ? "" : "No unidentified tracks left to label in this run.";
+  } catch (e) { nm.msg = e.message; }
+  drawNamer();
+  document.querySelector("#namerPanel .tile")?.focus();
+}
+
+async function teach(track, value) {
+  const r = await namerPost("teach", { track, value });
+  if (!r) return;
+  nm.grid = nm.grid.filter((g) => g.track !== track);
+  drawNamer();
+  document.querySelector("#namerPanel .tile")?.focus();
+}
+
+function namerJob(kind) {
+  const body = { job: kind };
+  if (kind === "train") body.precision = parseFloat($("namerPrec")?.value) || null;
+  namerPost("job", body);
+}
+
+function namerPoll() {     // every 2 s while a classifier job runs; drawNamer() starts it again after each look
+  clearTimeout(nm.poll); nm.poll = null;
+  if (state.run?.namer?.job?.state !== "running") return;
+  const id = state.id;
+  nm.poll = setTimeout(async () => {
+    nm.poll = null;
+    if (state.id !== id) return;
+    try { state.run = StaticReview.open(await api(`api/runs/${encodeURIComponent(id)}.json`)); drawRun(false); } catch { namerPoll(); }
+  }, 2000);
+}
+
+async function namerAccept(pairs) {
+  const s = state.run.namer.suggestions;
+  const r = await namerPost("accept", { version: s.version, tracks: Object.fromEntries(pairs) });
+  if (!r) return;
+  const a = r.namer_accept;
+  nm.msg = `Accepted ${a.accepted}` + (a.skipped ? `; skipped ${a.skipped}: changed since the suggestion` : "") + (a.reason ? ` (${a.reason})` : "");
+  drawNamer();
+}
+
+function tileImg(track, src, alt) {
+  return el("img", { src: fileUrl(src), alt, loading: "lazy", onclick: async () => {
+    try { const r = await api(runUrl("crops"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tracks: [track], trio: true }) });
+      zoom(fileUrl(r.crops[track]), `${track}: early, middle and late crops`); } catch (e) { nm.msg = e.message; drawNamer(); }
+  } });
+}
+
+function teachTile(g, names) {
+  const input = el("input", { placeholder: "new name", "aria-label": `New name for ${g.track}`, autocomplete: "off", spellcheck: "false" });
+  const pick = (v) => teach(g.track, v);
+  const tile = el("div", { class: "tile", tabindex: 0, onkeydown: (e) => {
+    if (e.target !== tile) return;
+    const i = parseInt(e.key, 10);
+    if (i >= 1 && i <= Math.min(9, names.length)) pick(names[i - 1]);
+    else if (e.key === "x") pick("__not_animal__");
+    else if (e.key === "s") pick("__cant_tell__");
+  } },
+    tileImg(g.track, g.img, `Crop of track ${g.track}`),
+    el("div", { class: "acts" },
+      ...names.map((n, i) => el("button", { class: "btn small", onclick: () => pick(n) }, i < 9 ? `${i + 1} ${n}` : n)),
+      el("form", { class: "rename", onsubmit: (e) => { e.preventDefault(); input.value.trim() && pick(input.value.trim()); } }, input, el("button", { class: "btn ghost small" }, "Save")),
+      el("button", { class: "btn ghost small", onclick: () => pick("__not_animal__") }, "x not an animal"),
+      el("button", { class: "btn ghost small", onclick: () => pick("__cant_tell__") }, "s can't tell")));
+  return tile;
+}
+
+function modelBlock(n) {
+  const m = n.model, out = [];
+  if (!m) {
+    out.push(el("p", { class: "signs" }, "No classifier trained for this label set yet. Label tracks in Teach names (at least two names with 5 tracks each), then Train."));
+  } else {
+    out.push(el("p", { class: "signs" }, `Trained ${new Date(m.at * 1000).toLocaleString()} on `,
+      Object.entries(m.labels).map(([c, k]) => `${c} ${k}`).join(", "), ` (Teach names ${m.sources.grid}, Needs a person ${m.sources.queue}; ${m.videos} video${m.videos === 1 ? "" : "s"}).`,
+      Object.keys(m.unlearned || {}).length ? ` Not learned yet (under 5 tracks): ${Object.keys(m.unlearned).join(", ")}.` : ""));
+    if (m.warning) out.push(el("p", { class: "warn" }, m.warning));
+    out.push(el("table", { class: "ntable" },
+      el("tr", {}, el("th", {}, "name"), el("th", {}, "suggests above"), el("th", {}, "precision at least"), el("th", {}, "finds"), el("th", {}, "Teach labels")),
+      ...Object.entries(m.table).map(([c, r]) => el("tr", {}, el("td", {}, c), el("td", {}, r.threshold ?? "–"),
+        el("td", {}, r.low != null ? r.low.toFixed(2) : "–"), el("td", {}, r.recall != null ? `${Math.round(r.recall * 100)}%` : "–"), el("td", {}, r.grid_labels)))));
+    Object.values(m.table).forEach((r) => r.advice && out.push(el("p", { class: "signs" }, r.advice)));
+    out.push(el("p", { class: "signs" }, m.note));
+  }
+  const prec = (m && m.target) || 0.7;
+  out.push(el("div", { class: "acts" },
+    el("label", { class: "check" }, "Strictness ", el("input", { id: "namerPrec", type: "range", min: n.precision_range[0], max: n.precision_range[1], step: 0.05, value: prec,
+      "aria-label": "Strictness: the precision a name must reach (lower bound)", oninput: (e) => { $("namerPrecV").textContent = (+e.target.value).toFixed(2); },
+      onchange: (e) => m && namerPost("precision", { precision: +e.target.value }) }), " ", el("b", { id: "namerPrecV" }, prec.toFixed(2))),
+    el("button", { class: "btn small", disabled: n.job?.state === "running", onclick: () => namerJob("train") }, "Train"),
+    m ? el("button", { class: "btn ghost small", disabled: n.job?.state === "running", onclick: () => namerJob("curve") }, "Learning curve") : null,
+    m && n.has_clip ? el("button", { class: "btn ghost small", disabled: n.job?.state === "running", onclick: () => namerJob("suggest") }, "Suggest") : null));
+  out.push(el("p", { class: "signs" }, NAMER_HINT));
+  if (n.job) out.push(el("p", { class: n.job.state === "error" ? "warn" : "signs" },
+    n.job.state === "running" ? `Working (${n.job.kind}${n.job.run && n.job.run !== state.id ? `, run ${n.job.run}` : ""}): ${n.job.step || "starting"}`
+      : n.job.state === "error" ? `Last ${n.job.kind} stopped: ${n.job.error}` : `Last ${n.job.kind} finished ${new Date(n.job.at * 1000).toLocaleTimeString()}.`));
+  if (n.curve) out.push(el("details", { class: "rest" }, el("summary", {}, "Learning curve: labels a name against what it finds"),
+    ...Object.entries(n.curve.points).map(([c, pts]) => el("p", { class: "signs" }, el("b", {}, c), ": ",
+      pts.map((p) => `${p.n} labels ${Math.round(p.recall * 100)}% (${p.suggests}/${p.draws} draws suggest, ~${p.minutes} min)`).join(" · "))),
+    ...Object.values(n.curve.advice).map((a) => el("p", { class: "signs" }, a))));
+  return out;
+}
+
+function suggestBlock(n) {
+  const s = n.suggestions;
+  if (!s) return [];
+  const out = [el("h3", {}, "Suggestions", el("small", {}, " Nothing is counted until you accept. Untick the wrong ones first."))];
+  if (s.stale) out.push(el("p", { class: "warn" }, "These come from an older training; press Suggest for the current one."));
+  if (s.warning) out.push(el("p", { class: "warn" }, s.warning));
+  const all = [];
+  for (const [name, items] of Object.entries(s.by_name)) {
+    const raw = items[0].name, t = (s.table || {})[raw] || {};
+    const on = items.filter((x) => !nm.off.has(x.track));
+    all.push(...on.map((x) => [x.track, x.name]));
+    out.push(el("div", { class: "sgroup" },
+      el("p", {}, el("b", {}, name), ` ${items.length} track${items.length === 1 ? "" : "s"} suggested`,
+        t.low != null ? ` (precision at least ${t.low.toFixed(2)} on ${t.pos} of your labels; tracks of one video are not independent)` : "", " ",
+        el("button", { class: "btn small", disabled: !on.length, onclick: () => namerAccept(on.map((x) => [x.track, x.name])) }, `Accept ${on.length}`)),
+      el("div", { class: "tiles" }, ...items.map((x) => el("div", { class: `stile${nm.off.has(x.track) ? " off" : ""}` },
+        nm.crops[x.track] ? tileImg(x.track, nm.crops[x.track], `Crop of track ${x.track}`) : el("span", { class: "noimg" }, x.track),
+        el("span", { class: "num" }, x.p.toFixed(2)),
+        el("button", { class: "link", onclick: () => seek(state.run.tracks[x.track].first) }, "see"),
+        el("button", { class: "link", "aria-pressed": nm.off.has(x.track), onclick: () => { nm.off.has(x.track) ? nm.off.delete(x.track) : nm.off.add(x.track); drawNamer(); } }, nm.off.has(x.track) ? "undo ✕" : "✕"),
+        el("button", { class: "link", onclick: () => namerAccept([[x.track, x.name]]) }, "accept"))))));
+  }
+  if (!Object.keys(s.by_name).length) out.push(el("p", { class: "empty" }, `No suggestions among the ${s.looked} unidentified tracks looked at.`));
+  else out.push(el("div", { class: "acts" }, el("button", { class: "btn", disabled: !all.length, onclick: () => namerAccept(all) }, `Accept all ${all.length}`)));
+  if (s.not_animal.length) out.push(el("p", { class: "signs" }, `Possibly not an animal (${s.not_animal.length}): remove one at a time after a look. `,
+    ...s.not_animal.map((x) => el("span", { class: "chip" }, el("button", { class: "link", onclick: () => seek(state.run.tracks[x.track].first) }, x.track), " ",
+      el("button", { class: "link", onclick: () => review(x.track, null) }, "Remove")))));
+  return out;
+}
+
+function needCrops(n) {
+  const want = Object.values(n.suggestions?.by_name || {}).flat().map((x) => x.track).filter((t) => !(t in nm.crops));
+  if (!want.length || !n.has_clip) return;
+  want.forEach((t) => { nm.crops[t] = null; });
+  api(runUrl("crops"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tracks: want }) })
+    .then((r) => { Object.assign(nm.crops, r.crops); drawNamer(); }).catch(() => {});
+}
+
+function drawNamer() {
+  const run = state.run, n = run.namer, panel = $("namerPanel");
+  if (nm.id !== run.id) Object.assign(nm, { id: run.id, grid: [], left: null, off: new Set(), crops: {}, msg: "" });
+  if (!n) {
+    const input = el("input", { placeholder: "e.g. lab-names", "aria-label": "Label set name", autocomplete: "off", spellcheck: "false" });
+    return fill(panel, el("details", {}, el("summary", {}, "Name classifier (opt-in): teach it your names"),
+      el("p", { class: "signs" }, "Put this run in a label set: you name unidentified tracks here, a small classifier learns your names on this machine and suggests names for the rest. Nothing changes a count until you accept it."),
+      el("form", { class: "rename", onsubmit: (e) => { e.preventDefault(); namerPost("join", { set: input.value.trim() }); } }, input, el("button", { class: "btn small" }, "Join"))));
+  }
+  needCrops(n);
+  const names = n.names || [];
+  const accepted = n.accepted.length ? [el("h3", {}, "Accepted"), ...n.accepted.map((a) => el("p", { class: "signs" },
+    `${a.tracks} track${a.tracks === 1 ? "" : "s"} at ${new Date(a.at * 1000).toLocaleString()} (${a.holding} still hold the name) `,
+    el("button", { class: "btn ghost small", onclick: () => namerPost("undo", { id: a.id }) }, "Undo accept")))] : [];
+  fill(panel,
+    el("h2", {}, `Classifier: ${n.set}`, el("small", {}, "Your labels train it on this machine; it only suggests. No API calls.")),
+    ...modelBlock(n),
+    n.has_clip ? [el("h3", {}, "Teach names", el("small", {}, ` shown ${n.grid.shown}, named ${n.grid.named}, can't tell ${n.grid.cant_tell}; ${n.grid_left} left`)),
+      nm.grid.length ? el("p", { class: "signs" }, "Keys on a picked tile: 1-9 a name, x not an animal, s can't tell. Click a crop for three.") : null,
+      el("div", { class: "tiles" }, ...nm.grid.map((g) => teachTile(g, names))),
+      n.grid_left ? el("button", { class: "btn ghost small", onclick: namerGrid }, nm.grid.length ? "More tracks" : "Show tracks to label") : null]
+      : el("p", { class: "signs" }, "This run has no clip.mp4 to cut tracks from: Teach names and Suggest are not available for it."),
+    nm.msg ? el("p", { class: "warn", role: "status" }, nm.msg) : null,
+    ...suggestBlock(n), ...accepted);
+  if (n.job?.state === "running" && !nm.poll) namerPoll();
+}
+
 // ---------- new run ----------
 async function loadClips(select) {
   const { clips } = await api("/api/clips");
@@ -476,6 +685,7 @@ function wireForm() {
         body: JSON.stringify({
           clip: $("clipSel").value, prompts: $("words").value.split(","), discover: $("discover").checked,
           allow_api: $("allowApi").checked, max_usd: parseFloat($("cap").value) || 1, site: $("site").value.trim() || null,
+          namer: $("namerSet").value.trim() || null,
         }),
       });
       $("newRun").hidden = true; $("newBtn").setAttribute("aria-expanded", false);

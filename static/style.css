@@ -167,3 +167,24 @@ dialog p { margin: var(--s2) 0; }
   .climb { animation: settle .6s ease-out 1; }
   @keyframes settle { from { background: var(--found); color: #fff; } }
 }
+
+/* name classifier (docs/namer.md) */
+.panel h3 { margin: var(--s4) 0 var(--s2); font-size: 15px; }
+.panel h3 small { font-weight: 400; color: var(--ink-2); }
+.warn { font-size: 13px; color: var(--graphite); background: var(--found-tint); border-radius: 3px; padding: 4px 8px; margin: var(--s2) 0 0; }
+.ntable { border-collapse: collapse; font-size: 13px; margin-top: var(--s2); width: 100%; }
+.ntable th, .ntable td { text-align: left; padding: 2px 6px; border-top: 1px solid var(--rule); }
+.tiles { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s2); }
+.tile { width: 100%; display: grid; grid-template-columns: 96px 1fr; gap: var(--s2); border-top: 1px solid var(--rule); padding: var(--s2) 0; }
+.tile:focus { outline: 3px solid var(--asked); }
+.tile img, .stile img { width: 96px; height: 96px; object-fit: cover; border-radius: 3px; background: #0E1215; cursor: zoom-in; }
+.tile .acts { display: flex; flex-wrap: wrap; gap: 4px; align-content: flex-start; }
+.tile .rename input { width: 9em; }
+.stile { display: flex; flex-direction: column; align-items: center; font-size: 12px; width: 96px; }
+.stile.off { opacity: .35; }
+.stile .noimg { width: 96px; height: 96px; display: grid; place-items: center; background: var(--rule); border-radius: 3px; }
+.sgroup { border-top: 1px solid var(--rule); padding-top: var(--s2); }
+.chip { white-space: nowrap; margin-right: var(--s2); }
+.namer .acts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; align-items: center; }
+.namer .rename { display: flex; gap: 4px; }
+.namer .rename input { padding: 3px 6px; border: 1px solid var(--rule); border-radius: 3px; min-width: 0; }
